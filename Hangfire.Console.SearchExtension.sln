@@ -1,0 +1,38 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 18
+VisualStudioVersion = 18.6.11828.311
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{436BABB0-DBF7-4301-BC7F-CBB9D09FAD36}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution Items", "{657DF223-42EC-4765-990B-334C62F602EA}"
+	ProjectSection(SolutionItems) = preProject
+		LICENSE = LICENSE
+		README.md = README.md
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{CBD2EEC6-826C-4477-B8F7-EADE2D944B74}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hangfire.Console.SearchExtension", "src\Hangfire.Console.SearchExtension\Hangfire.Console.SearchExtension.csproj", "{8ABF3034-7D3F-C1B2-8620-FFDA63F4DAE8}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{8ABF3034-7D3F-C1B2-8620-FFDA63F4DAE8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8ABF3034-7D3F-C1B2-8620-FFDA63F4DAE8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8ABF3034-7D3F-C1B2-8620-FFDA63F4DAE8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8ABF3034-7D3F-C1B2-8620-FFDA63F4DAE8}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{8ABF3034-7D3F-C1B2-8620-FFDA63F4DAE8} = {436BABB0-DBF7-4301-BC7F-CBB9D09FAD36}
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {7CF033A2-CD05-45C5-8E70-4EA4DAB7FFDF}
+	EndGlobalSection
+EndGlobal

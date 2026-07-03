@@ -1,0 +1,52 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup Condition=" '$(OS)' != 'Windows_NT' ">
+    <TargetFramework>netstandard2.0</TargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(OS)' == 'Windows_NT' ">
+    <TargetFrameworks>netstandard2.0;net462</TargetFrameworks>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(OS)' == 'Windows_NT' ">
+    <DefineConstants>_WINDOWS</DefineConstants>
+  </PropertyGroup>
+    
+  <PropertyGroup>
+    <PackageId>RBC.Hangfire.Console.SearchExtension</PackageId>
+    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+    <Authors>Serban Apostol</Authors>
+    <Company>S.C. Romanian Business Consult S.R.L.</Company>
+    <Copyright>Copyright © 2026-present Hangfire.Extension contributors</Copyright>
+    <NeutralLanguage>en</NeutralLanguage>
+    <PackageProjectUrl>https://github.com/SerbanApostol/Hangfire.Console.SearchExtension.git</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/SerbanApostol/Hangfire.Console.SearchExtension.git</RepositoryUrl>
+    <Version>1.0.1</Version>
+    <PackOnBuild>true</PackOnBuild>
+    <Description>A menu page to search Hangfire jobs that have run or are running.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="." />
+    <None Include="..\..\LICENSE" Pack="true" PackagePath="." />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Hangfire.Core" Version="1.8.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Update="Dashboard\Content\resx\ConsoleSearchExtensionStrings.resx">
+      <Generator>ResXFileCodeGenerator</Generator>
+      <LastGenOutput>ConsoleSearchExtensionStrings.Designer.cs</LastGenOutput>
+    </EmbeddedResource>
+    <Compile Update="Dashboard\Content\resx\ConsoleSearchExtensionStrings.Designer.cs">
+      <DesignTime>True</DesignTime>
+      <AutoGen>True</AutoGen>
+      <DependentUpon>ConsoleSearchExtensionStrings.resx</DependentUpon>
+    </Compile>
+  </ItemGroup>
+
+</Project>
