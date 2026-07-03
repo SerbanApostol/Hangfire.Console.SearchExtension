@@ -1,4 +1,5 @@
 # Hangfire.Console.SearchExtension
+[<img src="https://www.nuget.org/favicon.ico" alt="NuGet" height="20"/>RBC.Hangfire.Console.SearchExtension](https://www.nuget.org/packages/RBC.Hangfire.Console.SearchExtension/)
 
 ![screenshot](https://raw.githubusercontent.com/SerbanApostol/Hangfire.Console.SearchExtension/master/Content/search_page_screenshot.png)
 
