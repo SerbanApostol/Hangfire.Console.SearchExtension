@@ -3,7 +3,11 @@
 
 ![screenshot](https://raw.githubusercontent.com/SerbanApostol/Hangfire.Console.SearchExtension/master/Content/search_page_screenshot.png)
 
-A simple page to serarch Hangfire jobs. Finds jobs that have run or are running by date constraints, name of the recurring job, error on failed state, or the content of the console that is output using the extension [Hangfire.Console](https://github.com/pieceofsummer/Hangfire.Console) (this project is independent but has support for Hangfire.Console and was inspired by it).
+A simple page to search Hangfire jobs. Finds jobs that have run or are running by date constraints, name of the recurring job, error on failed state, or the content of the console that is output using the extension [Hangfire.Console](https://github.com/pieceofsummer/Hangfire.Console) (this project is independent but has support for Hangfire.Console and was inspired by it).
+
+Due to the way it searches, new searches are rather slow for large amounts of run jobs (i. e. above about 500,000). As a result, caching is used and the cache expires 10 minutes after the search is abandoned. To force a reload, press the search button. It is worth mentioning in case data becomes stale fast for you.
+
+It is storage agnostic.
 
 ## Instructions
 Install a package from Nuget. 

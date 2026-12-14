@@ -2,8 +2,11 @@
 using Hangfire.Storage;
 using Newtonsoft.Json;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Threading;
 
 namespace Hangfire.Console.SearchExtension.Agents
 {
@@ -14,16 +17,108 @@ namespace Hangfire.Console.SearchExtension.Agents
     {
         private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        public static List<JobDto> GetFilteredJobs(string jobRunId, string jobName, string jobConsoleContent, string jobStartTime, string jobEndTime)
+        /// <summary>
+        /// Maximum number of search results kept in one cache window. When the user pages past the end of
+        /// a window, the search continues and the next window of this many results is cached.
+        /// </summary>
+        public const int CacheWindowSize = 10000;
+
+        /// <summary>
+        /// Maximum number of results kept in memory across all cached searches. When exceeded, the least recently
+        /// used windows are dropped (and recomputed if someone pages back to them).
+        /// </summary>
+        private const int MaxCachedResults = 80000;
+        private const int MaxCachedSearches = 20;
+        private static readonly TimeSpan CacheSlidingExpiration = TimeSpan.FromMinutes(10);
+        private static readonly ConcurrentDictionary<string, CachedSearch> SearchCache = new ConcurrentDictionary<string, CachedSearch>();
+
+        // Expired searches are removed by this timer, so memory is released even when nobody searches again.
+        // Kept in a static field so it is not garbage collected.
+        private static readonly Timer SweepTimer = new Timer(_ => Sweep(), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+
+        private static void Sweep()
+        {
+            try
+            {
+                RemoveStaleSearches();
+                EnforceResultCap();
+            }
+            catch
+            {
+                // A failed sweep must never take down the process from a timer thread; the next one retries.
+            }
+        }
+
+        private static void EnforceResultCap()
+        {
+            var loadedWindows = SearchCache.Values.SelectMany(s => s.LoadedWindows()).ToList();
+            var total = loadedWindows.Sum(w => w.LoadedCount);
+            if (total <= MaxCachedResults)
+                return;
+
+            foreach (var window in loadedWindows.OrderBy(w => w.LastAccessTicks))
+            {
+                if (total <= MaxCachedResults)
+                    break;
+                total -= window.Evict();
+            }
+        }
+
+        /// <summary>
+        /// Returns the cache window containing result number <paramref name="from"/>.
+        /// A fresh search (no paging) always discards the cached results and searches again.
+        /// </summary>
+        public static SearchWindow GetFilteredJobs(string jobRunId, string jobName, string jobConsoleContent, string jobStartTime, string jobEndTime, int from, bool isFreshSearch)
         {
             if (!string.IsNullOrEmpty(jobRunId))
             {
+                var singleResult = new List<JobDto>();
                 var job = GetRecurringJobName(jobRunId);
-                if (job == null)
-                    return new List<JobDto>();
-                return new List<JobDto> { new JobDto { JobRunId = jobRunId, Job = job } };
+                if (job != null)
+                    singleResult.Add(new JobDto { JobRunId = jobRunId, Job = job });
+                return new SearchWindow(0, singleResult, false);
             }
-            return ListMatchingJobs(jobName, jobConsoleContent, jobStartTime, jobEndTime);
+
+            var criteria = new SearchCriteria(jobName, jobConsoleContent, jobStartTime, jobEndTime);
+            if (!criteria.HasAnyFilter)
+                return new SearchWindow(0, new List<JobDto>(), false);
+
+            RemoveStaleSearches();
+            var search = isFreshSearch
+                ? SearchCache.AddOrUpdate(criteria.CacheKey, _ => new CachedSearch(criteria), (_, __) => new CachedSearch(criteria))
+                : SearchCache.GetOrAdd(criteria.CacheKey, _ => new CachedSearch(criteria));
+            var window = search.GetWindow(Math.Max(from, 0) / CacheWindowSize);
+            EnforceResultCap();
+            return window;
+        }
+
+        private static void RemoveStaleSearches()
+        {
+            var expiredBefore = DateTime.UtcNow - CacheSlidingExpiration;
+            foreach (var entry in SearchCache.Where(e => e.Value.LastAccessUtc < expiredBefore).ToList())
+            {
+                SearchCache.TryRemove(entry.Key, out _);
+            }
+
+            // Bound memory: drop the least recently used searches
+            var surplus = SearchCache.Count - MaxCachedSearches;
+            if (surplus > 0)
+            {
+                foreach (var entry in SearchCache.OrderBy(e => e.Value.LastAccessUtc).Take(surplus).ToList())
+                {
+                    SearchCache.TryRemove(entry.Key, out _);
+                }
+            }
+        }
+
+        private static string[] ListJobIdsToFilter()
+        {
+            var monitor = JobStorage.Current.GetMonitoringApi();
+            return monitor.FailedJobs(0, int.MaxValue).Select(kvp => kvp.Key)
+                .Concat(monitor.SucceededJobs(0, int.MaxValue).Select(kvp => kvp.Key))
+                .Concat(monitor.DeletedJobs(0, int.MaxValue).Select(kvp => kvp.Key))
+                .Concat(monitor.ProcessingJobs(0, int.MaxValue).Select(kvp => kvp.Key))
+                .Concat(monitor.Queues().SelectMany(q => monitor.EnqueuedJobs(q.Name, 0, int.MaxValue).Select(kvp => kvp.Key))).Distinct().ToArray();
         }
 
         private static Job GetRecurringJobName(string jobRunId)
@@ -36,29 +131,41 @@ namespace Hangfire.Console.SearchExtension.Agents
             return result;
         }
 
-        private static List<JobDto> ListMatchingJobs(string jobName, string jobConsoleContent, string jobStartTime, string jobEndTime)
+        /// <summary>
+        /// Scans <paramref name="jobIds"/> from <paramref name="startIndex"/> and collects up to <see cref="CacheWindowSize"/> matching jobs
+        /// (starting with <paramref name="carriedOver"/>, if any). The first match beyond the window is not added; it is
+        /// kept as the overflow, which proves that more results exist and becomes the first item of the next window.
+        /// </summary>
+        private static CachedWindow ComputeWindow(SearchCriteria criteria, string[] jobIds, int windowStart, int startIndex, JobDto carriedOver)
         {
-            var result = new List<JobDto>();
+            var windowItems = new List<JobDto>();
+            if (carriedOver != null)
+                windowItems.Add(carriedOver);
+            JobDto overflow = null;
+            var nextIndex = jobIds.Length;
 
-            var monitor = JobStorage.Current.GetMonitoringApi();
-            var listOfJobIdsToFilter = monitor.FailedJobs(0, int.MaxValue).Select(kvp => kvp.Key)
-                .Concat(monitor.SucceededJobs(0, int.MaxValue).Select(kvp => kvp.Key))
-                .Concat(monitor.DeletedJobs(0, int.MaxValue).Select(kvp => kvp.Key))
-                .Concat(monitor.ProcessingJobs(0, int.MaxValue).Select(kvp => kvp.Key))
-                .Concat(monitor.Queues().SelectMany(q => monitor.EnqueuedJobs(q.Name, 0, int.MaxValue).Select(kvp => kvp.Key))).Distinct();
+            string jobName = criteria.JobName;
+            string jobConsoleContent = criteria.ConsoleContent;
+            bool hasStartFilter = criteria.HasStartFilter;
+            DateTime startTime = criteria.StartTime;
+            bool hasEndFilter = criteria.HasEndFilter;
+            DateTime endTime = criteria.EndTime;
 
-            bool hasStartFilter = DateTime.TryParse(jobStartTime, out var startTime);
-            bool hasEndFilter = DateTime.TryParse(jobEndTime, out var endTime);
             if (!string.IsNullOrWhiteSpace(jobConsoleContent) || !string.IsNullOrWhiteSpace(jobName) || hasStartFilter || hasEndFilter)
             {
+                var monitor = JobStorage.Current.GetMonitoringApi();
                 using (var connection = JobStorage.Current.GetReadOnlyConnection())
                 {
-                    foreach (var jobId in listOfJobIdsToFilter)
+                    for (var index = startIndex; index < jobIds.Length; index++)
                     {
+                        var jobId = jobIds[index];
                         var jobDetails = monitor.JobDetails(jobId);
-                        jobDetails.Properties.TryGetValue("RecurringJobId", out string recurringJobName);
-                        if (!string.IsNullOrWhiteSpace(jobName) && !recurringJobName.Contains(jobName))
-                            continue;
+                        if (!string.IsNullOrWhiteSpace(jobName))
+                        {
+                            jobDetails.Properties.TryGetValue("RecurringJobId", out string recurringJobName);
+                            if (recurringJobName == null || !recurringJobName.Contains(jobName))
+                                continue;
+                        }
                         if (hasStartFilter)
                         {
                             if (!jobDetails.History.Any(s => s.StateName == "Processing" && s.CreatedAt >= startTime))
@@ -172,11 +279,180 @@ namespace Hangfire.Console.SearchExtension.Agents
                         }
 
                         //recurringJobName = recurringJobName.Replace("\"", "");
-                        result.Add(new JobDto { JobRunId = jobId, /*JobName = recurringJobName,*/ ConsoleLineForContext = messageContainingText, Job = jobDetails.Job, EndTime = jobDetails.History.Max(s => s.CreatedAt) });
+                        var matchedJob = new JobDto { JobRunId = jobId, /*JobName = recurringJobName,*/ ConsoleLineForContext = messageContainingText, Job = jobDetails.Job, EndTime = jobDetails.History.Max(s => s.CreatedAt) };
+                        if (windowItems.Count >= CacheWindowSize)
+                        {
+                            overflow = matchedJob;
+                            nextIndex = index + 1;
+                            break;
+                        }
+                        windowItems.Add(matchedJob);
                     }
                 }
             }
-            return result;
+            return new CachedWindow(windowStart, windowItems, nextIndex, overflow);
+        }
+
+        /// <summary>
+        /// One page-of-pages of results, as handed to the dashboard page.
+        /// </summary>
+        public sealed class SearchWindow
+        {
+            public SearchWindow(int start, List<JobDto> items, bool hasMore)
+            {
+                Start = start;
+                Items = items;
+                HasMore = hasMore;
+            }
+
+            /// <summary>Index (in the whole result set) of the first item.</summary>
+            public int Start { get; }
+            public List<JobDto> Items { get; }
+            /// <summary>True if the search found more results beyond this window.</summary>
+            public bool HasMore { get; }
+        }
+
+        private sealed class CachedWindow
+        {
+            private List<JobDto> _items;
+            private long _lastAccessTicks = DateTime.UtcNow.Ticks;
+
+            public CachedWindow(int start, List<JobDto> items, int nextIndex, JobDto overflow)
+            {
+                Start = start;
+                _items = items;
+                NextIndex = nextIndex;
+                Overflow = overflow;
+            }
+
+            public int Start { get; }
+            /// <summary>The results, or null after the window was evicted to save memory.</summary>
+            public List<JobDto> Items => Volatile.Read(ref _items);
+            /// <summary>Position in the job id snapshot where the next window continues scanning.</summary>
+            public int NextIndex { get; }
+            /// <summary>First match beyond this window; null when the search is exhausted.</summary>
+            public JobDto Overflow { get; }
+            public bool HasMore => Overflow != null;
+
+            public int LoadedCount => Items?.Count ?? 0;
+            public long LastAccessTicks => Interlocked.Read(ref _lastAccessTicks);
+
+            public void Load(List<JobDto> items)
+            {
+                Volatile.Write(ref _items, items);
+            }
+
+            public void Touch()
+            {
+                Interlocked.Exchange(ref _lastAccessTicks, DateTime.UtcNow.Ticks);
+            }
+
+            /// <summary>Drops the results from memory; returns how many were dropped.</summary>
+            public int Evict()
+            {
+                return Interlocked.Exchange(ref _items, null)?.Count ?? 0;
+            }
+        }
+
+        /// <summary>
+        /// The cached state of one search: a snapshot of the job ids plus the windows computed so far.
+        /// Expires (sliding) when nobody touches it for <see cref="CacheSlidingExpiration"/>.
+        /// </summary>
+        private sealed class CachedSearch
+        {
+            private readonly SearchCriteria _criteria;
+            private readonly object _computeLock = new object();
+            private readonly object _listLock = new object();
+            private readonly List<CachedWindow> _windows = new List<CachedWindow>();
+            private string[] _jobIds;
+            private long _lastAccessTicks = DateTime.UtcNow.Ticks;
+
+            public CachedSearch(SearchCriteria criteria)
+            {
+                _criteria = criteria;
+            }
+
+            public DateTime LastAccessUtc => new DateTime(Interlocked.Read(ref _lastAccessTicks), DateTimeKind.Utc);
+
+            /// <summary>The windows that currently hold results in memory (safe to call while the search is computing).</summary>
+            public List<CachedWindow> LoadedWindows()
+            {
+                lock (_listLock)
+                {
+                    return _windows.Where(w => w.Items != null).ToList();
+                }
+            }
+
+            public SearchWindow GetWindow(int windowIndex)
+            {
+                lock (_computeLock)
+                {
+                    Touch();
+                    if (_jobIds == null)
+                        _jobIds = ListJobIdsToFilter();
+
+                    // Windows are computed in order, because each one continues where the previous one stopped.
+                    while (_windows.Count <= windowIndex && (_windows.Count == 0 || _windows[_windows.Count - 1].HasMore))
+                    {
+                        var previous = _windows.Count == 0 ? null : _windows[_windows.Count - 1];
+                        var computed = ComputeWindow(_criteria, _jobIds, _windows.Count * CacheWindowSize, previous?.NextIndex ?? 0, previous?.Overflow);
+                        lock (_listLock)
+                        {
+                            _windows.Add(computed);
+                        }
+                    }
+
+                    // Asking beyond the last window yields the last one
+                    var index = Math.Min(windowIndex, _windows.Count - 1);
+                    var window = _windows[index];
+                    var items = window.Items;
+                    if (items == null)
+                    {
+                        // Evicted to save memory: scan again from where the previous window stopped
+                        var previous = index == 0 ? null : _windows[index - 1];
+                        items = ComputeWindow(_criteria, _jobIds, window.Start, previous?.NextIndex ?? 0, previous?.Overflow).Items;
+                        window.Load(items);
+                    }
+
+                    window.Touch();
+                    Touch();
+                    return new SearchWindow(window.Start, items, window.HasMore);
+                }
+            }
+
+            private void Touch()
+            {
+                Interlocked.Exchange(ref _lastAccessTicks, DateTime.UtcNow.Ticks);
+            }
+        }
+
+        private sealed class SearchCriteria
+        {
+            public SearchCriteria(string jobName, string consoleContent, string jobStartTime, string jobEndTime)
+            {
+                JobName = jobName;
+                ConsoleContent = consoleContent;
+
+                // The page sends UTC timestamps (ISO 8601), the same as Hangfire's state history.
+                const DateTimeStyles utcStyles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal;
+                HasStartFilter = DateTime.TryParse(jobStartTime, CultureInfo.InvariantCulture, utcStyles, out var startTime);
+                StartTime = startTime;
+                HasEndFilter = DateTime.TryParse(jobEndTime, CultureInfo.InvariantCulture, utcStyles, out var endTime);
+                EndTime = endTime;
+            }
+
+            public string JobName { get; }
+            public string ConsoleContent { get; }
+            public bool HasStartFilter { get; }
+            public DateTime StartTime { get; }
+            public bool HasEndFilter { get; }
+            public DateTime EndTime { get; }
+
+            public bool HasAnyFilter => !string.IsNullOrWhiteSpace(ConsoleContent) || !string.IsNullOrWhiteSpace(JobName) || HasStartFilter || HasEndFilter;
+
+            public string CacheKey => string.Join("\u001f", JobName ?? "", ConsoleContent ?? "",
+                HasStartFilter ? StartTime.Ticks.ToString(CultureInfo.InvariantCulture) : "",
+                HasEndFilter ? EndTime.Ticks.ToString(CultureInfo.InvariantCulture) : "");
         }
 
         public class JobDto
