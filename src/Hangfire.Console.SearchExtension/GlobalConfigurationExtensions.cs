@@ -14,11 +14,27 @@ namespace Hangfire.Console.SearchExtension
         /// Configures Hangfire to use Console.
         /// </summary>
         /// <param name="configuration">Global configuration</param>
-        /// <param name="options">Options for console</param>
         public static IGlobalConfiguration UseHangfireJobSearch(this IGlobalConfiguration configuration)
+        {
+            return configuration.UseHangfireJobSearch(true);
+        }
+
+        /// <summary>
+        /// Configures Hangfire to use Console.
+        /// </summary>
+        /// <param name="configuration">Global configuration</param>
+        /// <param name="useSqlServerFastPath">
+        /// When true (default) and Hangfire uses SQL Server storage, searches filter jobs with set-based queries
+        /// against Hangfire's tables instead of loading every job through the storage API. This relies on
+        /// Hangfire.SqlServer's table layout; if the storage is not SQL Server, or a query fails, the
+        /// storage-agnostic search is used automatically. Pass false to always use the storage API.
+        /// </param>
+        public static IGlobalConfiguration UseHangfireJobSearch(this IGlobalConfiguration configuration, bool useSqlServerFastPath = true)
         {
             if (configuration == null)
                 throw new ArgumentNullException(nameof(configuration));
+
+            Agents.JobsSearchAgent.UseSqlServerFastPath = useSqlServerFastPath;
 
             DashboardRoutes.Routes.AddRazorPage(JobsSearchPage.PageRoute, x => new JobsSearchPage());
             JobsSidebarMenu.Items.Add(page => new MenuItem(ConsoleSearchExtensionStrings.SearchPage_Title, page.Url.To(JobsSearchPage.PageRoute))

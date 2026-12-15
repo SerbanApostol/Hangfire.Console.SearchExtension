@@ -98,6 +98,15 @@ namespace Hangfire.Console.SearchExtension.Dashboard.Content.resx {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Recommended.
+        /// </summary>
+        internal static string Common_Recommended {
+            get {
+                return ResourceManager.GetString("Common_Recommended", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Search.
         /// </summary>
         internal static string Common_Search {

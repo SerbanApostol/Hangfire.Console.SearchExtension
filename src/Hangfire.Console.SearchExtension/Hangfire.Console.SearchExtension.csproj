@@ -21,7 +21,7 @@
     <NeutralLanguage>en</NeutralLanguage>
     <PackageProjectUrl>https://github.com/SerbanApostol/Hangfire.Console.SearchExtension.git</PackageProjectUrl>
     <RepositoryUrl>https://github.com/SerbanApostol/Hangfire.Console.SearchExtension.git</RepositoryUrl>
-    <Version>1.0.1</Version>
+    <Version>1.0.3</Version>
     <PackOnBuild>true</PackOnBuild>
     <Description>A menu page to search Hangfire jobs that have run or are running.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>

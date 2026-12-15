@@ -68,12 +68,12 @@ namespace Hangfire.Console.SearchExtension.Dashboard.Pages
                         <input type=""text"" id=""jobId"" name=""jobId"" value=""{jobRunId}"" class=""form-control"">
                     </div>
                     <div class=""form-group col-md-4"">
-                        <label for=""startTimeLocal"">{ConsoleSearchExtensionStrings.Common_From}</label>
-                        <input type=""datetime-local"" id=""startTimeLocal"" class=""form-control"" data-utc-target=""startTime"">
+                        <label for=""startTimeLocal""><u>{ConsoleSearchExtensionStrings.Common_From}</u></label>
+                        <input type=""datetime-local"" id=""startTimeLocal"" placeholder=""{ConsoleSearchExtensionStrings.Common_Recommended}"" class=""form-control"" data-utc-target=""startTime"">
                         <input type=""hidden"" id=""startTime"" name=""startTime"" value=""{jobStartTime}"">
                     </div>
                     <div class=""form-group col-md-4"">
-                        <label for=""endTimeLocal"">{ConsoleSearchExtensionStrings.Common_To}</label>
+                        <label for=""endTimeLocal""><u>{ConsoleSearchExtensionStrings.Common_To}</u></label>
                         <input type=""datetime-local"" id=""endTimeLocal"" class=""form-control"" data-utc-target=""endTime"">
                         <input type=""hidden"" id=""endTime"" name=""endTime"" value=""{jobEndTime}"">
                     </div>
@@ -81,8 +81,8 @@ namespace Hangfire.Console.SearchExtension.Dashboard.Pages
                         <button type=""submit"" form=""searchForm"" class=""btn btn-primary"" style=""margin-top: 25px;"">{ConsoleSearchExtensionStrings.Common_Search}</button>
                     </div>
                     <div class=""form-group col-md-6"">
-                        <label for=""jobName"">{ConsoleSearchExtensionStrings.Common_JobName}</label>
-                        <input type=""text"" id=""jobName"" name=""jobName""  value=""{jobName}""class=""form-control"">
+                        <label for=""jobName""><u>{ConsoleSearchExtensionStrings.Common_JobName}</u></label>
+                        <input type=""text"" id=""jobName"" name=""jobName"" value=""{jobName}"" placeholder=""{ConsoleSearchExtensionStrings.Common_Recommended}"" class=""form-control"">
                     </div>
                     <div class=""form-group col-md-6"">
                         <label for=""jobContent"">{ConsoleSearchExtensionStrings.Common_JobConsoleContent}</label>

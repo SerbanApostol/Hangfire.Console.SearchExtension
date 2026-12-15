@@ -1,5 +1,6 @@
 ﻿using Hangfire.Common;
 using Hangfire.Storage;
+using Hangfire.Storage.Monitoring;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Concurrent;
@@ -13,7 +14,7 @@ namespace Hangfire.Console.SearchExtension.Agents
     /// <summary>
     /// Provides incremental updates for a console. 
     /// </summary>
-    internal static class JobsSearchAgent
+    internal static partial class JobsSearchAgent
     {
         private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
@@ -111,14 +112,47 @@ namespace Hangfire.Console.SearchExtension.Agents
             }
         }
 
-        private static string[] ListJobIdsToFilter()
+        /// <summary>
+        /// A job to scan, with the timestamp of its latest state as already reported by the monitoring list
+        /// (free to read, no extra storage call). The latest state is never older than any "Processing" entry
+        /// in the job's history, so it can safely rule jobs out of a start-time filter.
+        /// </summary>
+        private struct JobRef
+        {
+            public JobRef(string id, DateTime? lastStateAt)
+            {
+                Id = id;
+                LastStateAt = lastStateAt;
+            }
+
+            public string Id { get; }
+            public DateTime? LastStateAt { get; }
+        }
+
+        private static JobRef[] ListJobIdsToFilter()
         {
             var monitor = JobStorage.Current.GetMonitoringApi();
-            return monitor.FailedJobs(0, int.MaxValue).Select(kvp => kvp.Key)
-                .Concat(monitor.SucceededJobs(0, int.MaxValue).Select(kvp => kvp.Key))
-                .Concat(monitor.DeletedJobs(0, int.MaxValue).Select(kvp => kvp.Key))
-                .Concat(monitor.ProcessingJobs(0, int.MaxValue).Select(kvp => kvp.Key))
-                .Concat(monitor.Queues().SelectMany(q => monitor.EnqueuedJobs(q.Name, 0, int.MaxValue).Select(kvp => kvp.Key))).Distinct().ToArray();
+            var seen = new HashSet<string>();
+            var result = new List<JobRef>();
+
+            void AddAll<T>(IEnumerable<KeyValuePair<string, T>> jobs, Func<T, DateTime?> lastStateAt)
+            {
+                foreach (var kvp in jobs)
+                {
+                    // Some lists contain null entries for jobs that expired while being listed
+                    if (seen.Add(kvp.Key))
+                        result.Add(new JobRef(kvp.Key, kvp.Value == null ? null : lastStateAt(kvp.Value)));
+                }
+            }
+
+            AddAll(monitor.FailedJobs(0, int.MaxValue), j => j.FailedAt);
+            AddAll(monitor.SucceededJobs(0, int.MaxValue), j => j.SucceededAt);
+            AddAll(monitor.DeletedJobs(0, int.MaxValue), j => j.DeletedAt);
+            AddAll(monitor.ProcessingJobs(0, int.MaxValue), j => j.StartedAt);
+            foreach (var queue in monitor.Queues())
+                AddAll(monitor.EnqueuedJobs(queue.Name, 0, int.MaxValue), j => j.EnqueuedAt);
+
+            return result.ToArray();
         }
 
         private static Job GetRecurringJobName(string jobRunId)
@@ -136,7 +170,7 @@ namespace Hangfire.Console.SearchExtension.Agents
         /// (starting with <paramref name="carriedOver"/>, if any). The first match beyond the window is not added; it is
         /// kept as the overflow, which proves that more results exist and becomes the first item of the next window.
         /// </summary>
-        private static CachedWindow ComputeWindow(SearchCriteria criteria, string[] jobIds, int windowStart, int startIndex, JobDto carriedOver)
+        private static CachedWindow ComputeWindow(SearchCriteria criteria, JobRef[] jobIds, int windowStart, int startIndex, JobDto carriedOver)
         {
             var windowItems = new List<JobDto>();
             if (carriedOver != null)
@@ -158,21 +192,43 @@ namespace Hangfire.Console.SearchExtension.Agents
                 {
                     for (var index = startIndex; index < jobIds.Length; index++)
                     {
-                        var jobId = jobIds[index];
-                        var jobDetails = monitor.JobDetails(jobId);
+                        var jobId = jobIds[index].Id;
+
+                        // Cheap rejections first, so the expensive JobDetails call (job data + parameters + full
+                        // state history) is only made for jobs that can still match.
+                        // A job whose latest state is older than the start time has no later "Processing" entry.
+                        if (hasStartFilter && jobIds[index].LastStateAt.HasValue && jobIds[index].LastStateAt.Value < startTime)
+                            continue;
                         if (!string.IsNullOrWhiteSpace(jobName))
                         {
-                            jobDetails.Properties.TryGetValue("RecurringJobId", out string recurringJobName);
+                            var recurringJobName = connection.GetJobParameter(jobId, "RecurringJobId");
                             if (recurringJobName == null || !recurringJobName.Contains(jobName))
                                 continue;
                         }
+
+                        bool loadedJobDetails = false;
+                        JobDetailsDto jobDetails = null;
+                        void LoadDetails()
+                        {
+                            if (!loadedJobDetails)
+                            {
+                                jobDetails = monitor.JobDetails(jobId);
+                                loadedJobDetails = true;
+                            }
+                        }
                         if (hasStartFilter)
                         {
+                            LoadDetails();
+                            if (jobDetails == null)
+                                continue; // expired since the snapshot was taken
                             if (!jobDetails.History.Any(s => s.StateName == "Processing" && s.CreatedAt >= startTime))
                                 continue;
                         }
                         if (hasEndFilter)
                         {
+                            LoadDetails();
+                            if (jobDetails == null)
+                                continue; // expired since the snapshot was taken
                             if (jobDetails.History.Any(s => s.StateName == "Succeeded" || s.StateName == "Failed" || s.StateName == "Deleted"))
                             {
                                 if (!jobDetails.History.Any(s => (s.StateName == "Succeeded" || s.StateName == "Failed" || s.StateName == "Deleted") && s.CreatedAt <= endTime))
@@ -186,6 +242,10 @@ namespace Hangfire.Console.SearchExtension.Agents
                         string messageContainingText = null;
                         if (!string.IsNullOrWhiteSpace(jobConsoleContent))
                         {
+                            LoadDetails();
+                            if (jobDetails == null)
+                                continue; // expired since the snapshot was taken
+                            var needle = jobConsoleContent.ToLowerInvariant();
                             foreach (var state in jobDetails.History.Where(s => s.StateName == "Processing"))
                             {
                                 if ((!hasStartFilter || state.CreatedAt >= startTime)
@@ -244,7 +304,7 @@ namespace Hangfire.Console.SearchExtension.Agents
 
                                                 consoleLine.IsReference = false;
                                             }
-                                            if (!string.IsNullOrWhiteSpace(consoleLine.Message) && consoleLine.Message.ToLowerInvariant().Contains(jobConsoleContent.ToLowerInvariant()))
+                                            if (!string.IsNullOrWhiteSpace(consoleLine.Message) && consoleLine.Message.ToLowerInvariant().Contains(needle))
                                             {
                                                 messageContainingText = consoleLine.Message;
                                                 break;
@@ -266,7 +326,7 @@ namespace Hangfire.Console.SearchExtension.Agents
                                         && (!hasEndFilter || state.CreatedAt <= endTime))
                                     {
                                         // search exception on fail
-                                        if (state.Data.TryGetValue("ExceptionDetails", out string exceptionText) && exceptionText.ToLowerInvariant().Contains(jobConsoleContent.ToLowerInvariant()))
+                                        if (state.Data.TryGetValue("ExceptionDetails", out string exceptionText) && exceptionText.ToLowerInvariant().Contains(needle))
                                         {
                                             messageContainingText = exceptionText;
                                             break;
@@ -364,7 +424,8 @@ namespace Hangfire.Console.SearchExtension.Agents
             private readonly object _computeLock = new object();
             private readonly object _listLock = new object();
             private readonly List<CachedWindow> _windows = new List<CachedWindow>();
-            private string[] _jobIds;
+            private JobRef[] _jobIds;
+            private bool _usesSqlServer;
             private long _lastAccessTicks = DateTime.UtcNow.Ticks;
 
             public CachedSearch(SearchCriteria criteria)
@@ -388,36 +449,71 @@ namespace Hangfire.Console.SearchExtension.Agents
                 lock (_computeLock)
                 {
                     Touch();
-                    if (_jobIds == null)
-                        _jobIds = ListJobIdsToFilter();
-
-                    // Windows are computed in order, because each one continues where the previous one stopped.
-                    while (_windows.Count <= windowIndex && (_windows.Count == 0 || _windows[_windows.Count - 1].HasMore))
+                    try
                     {
-                        var previous = _windows.Count == 0 ? null : _windows[_windows.Count - 1];
-                        var computed = ComputeWindow(_criteria, _jobIds, _windows.Count * CacheWindowSize, previous?.NextIndex ?? 0, previous?.Overflow);
+                        return GetWindowCore(windowIndex);
+                    }
+                    catch (Exception) when (_usesSqlServer)
+                    {
+                        // The SQL Server fast path failed (permissions, unexpected schema, ...): switch it off
+                        // and redo this search from scratch with the generic, storage-agnostic path.
+                        DisableSqlServerFastPath();
+                        _usesSqlServer = false;
+                        _jobIds = null;
                         lock (_listLock)
                         {
-                            _windows.Add(computed);
+                            _windows.Clear();
                         }
+                        return GetWindowCore(windowIndex);
                     }
-
-                    // Asking beyond the last window yields the last one
-                    var index = Math.Min(windowIndex, _windows.Count - 1);
-                    var window = _windows[index];
-                    var items = window.Items;
-                    if (items == null)
-                    {
-                        // Evicted to save memory: scan again from where the previous window stopped
-                        var previous = index == 0 ? null : _windows[index - 1];
-                        items = ComputeWindow(_criteria, _jobIds, window.Start, previous?.NextIndex ?? 0, previous?.Overflow).Items;
-                        window.Load(items);
-                    }
-
-                    window.Touch();
-                    Touch();
-                    return new SearchWindow(window.Start, items, window.HasMore);
                 }
+            }
+
+            private SearchWindow GetWindowCore(int windowIndex)
+            {
+                if (_windows.Count == 0 && _jobIds == null)
+                    _usesSqlServer = IsSqlServerFastPathAvailable();
+
+                // With SQL Server, searches without a console text filter are computed entirely in SQL.
+                // Console text searches still read each candidate job's console, but only the candidates
+                // that SQL already narrowed down by name / start / end.
+                var computedInSql = _usesSqlServer && string.IsNullOrWhiteSpace(_criteria.ConsoleContent);
+                if (!computedInSql && _jobIds == null)
+                    _jobIds = _usesSqlServer ? ListJobIdsFromSqlServer(_criteria) : ListJobIdsToFilter();
+
+                // Windows are computed in order, because each one continues where the previous one stopped.
+                while (_windows.Count <= windowIndex && (_windows.Count == 0 || _windows[_windows.Count - 1].HasMore))
+                {
+                    var previous = _windows.Count == 0 ? null : _windows[_windows.Count - 1];
+                    var computed = ComputeWindowFor(computedInSql, _windows.Count * CacheWindowSize, previous);
+                    lock (_listLock)
+                    {
+                        _windows.Add(computed);
+                    }
+                }
+
+                // Asking beyond the last window yields the last one
+                var index = Math.Min(windowIndex, _windows.Count - 1);
+                var window = _windows[index];
+                var items = window.Items;
+                if (items == null)
+                {
+                    // Evicted to save memory: scan again from where the previous window stopped
+                    var before = index == 0 ? null : _windows[index - 1];
+                    items = ComputeWindowFor(computedInSql, window.Start, before).Items;
+                    window.Load(items);
+                }
+
+                window.Touch();
+                Touch();
+                return new SearchWindow(window.Start, items, window.HasMore);
+            }
+
+            private CachedWindow ComputeWindowFor(bool computedInSql, int windowStart, CachedWindow previous)
+            {
+                return computedInSql
+                    ? ComputeWindowFromSqlServer(_criteria, windowStart, previous?.Overflow)
+                    : ComputeWindow(_criteria, _jobIds, windowStart, previous?.NextIndex ?? 0, previous?.Overflow);
             }
 
             private void Touch()

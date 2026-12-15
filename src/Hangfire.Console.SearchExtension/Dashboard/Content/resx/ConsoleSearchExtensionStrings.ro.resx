@@ -129,6 +129,9 @@
   <data name="Common_JobName" xml:space="preserve">
     <value>Nume job</value>
   </data>
+  <data name="Common_Recommended" xml:space="preserve">
+    <value>Recomandat</value>
+  </data>
   <data name="Common_Search" xml:space="preserve">
     <value>Cauta</value>
   </data>
